@@ -142,7 +142,7 @@ impl Layer {
     /// Drops the layout Figma saved, which was for the text as it was.
     pub(crate) fn forget_text_layout(&mut self) {
         self.derived_layout = None;
-        self.text.derived_text_glyphs.clear();
+        self.text.derived_text_glyphs = None;
         self.vector.text_path_data = None;
     }
 
@@ -247,12 +247,12 @@ impl Layer {
         // Figma may have saved the style's old size beside glyphs it shaped at the size the
         // variable gives; those glyphs are the text as it now is.
         let resolved = self.first_character_size();
-        let glyphs = &self.text.derived_text_glyphs;
+        let glyphs = self.text.derived_text_glyphs.iter().flatten();
         let moved = resolved.to_bits() != size.to_bits();
         let shaped_resolved = moved
             && glyphs
-                .first()
-                .is_some_and(|glyph| glyph.font_size == Some(resolved));
+                .take(1)
+                .any(|glyph| glyph.font_size == Some(resolved));
         if changed && !shaped_resolved {
             self.forget_text_layout();
         }

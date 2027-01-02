@@ -158,6 +158,12 @@ impl Document {
         Some(Expansion::record(&self.index, self.left_out(), record))
     }
 
+    /// Expands a container without the layers in it, by its GUID, to read what it shows itself.
+    pub fn expand_alone(&self, guid: u64) -> Option<Expansion<'_>> {
+        let record = self.index.find(guid)?;
+        Some(Expansion::alone(&self.index, self.left_out(), record))
+    }
+
     /// A record whole, decoded from the message: every field the file gives it.
     pub fn record(&self, record: index::RecordId) -> Result<model::NodeChange> {
         let span = self.index.records[record].span;

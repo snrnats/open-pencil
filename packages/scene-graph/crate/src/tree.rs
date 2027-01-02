@@ -12,6 +12,7 @@ mod generated;
 mod links;
 mod lookup;
 mod naming;
+mod opened;
 mod order;
 mod overrides;
 mod plan;
@@ -33,6 +34,7 @@ use typed_index_collections::{TiSlice, TiVec};
 
 use copies::{Copies, Matcher};
 pub use links::{Links, PropertyCopy};
+pub use opened::OpenedLayer;
 use order::Order;
 pub use overrides::{Fields, OverriddenField, Overrides};
 use plan::{Plan, Planned};
@@ -102,8 +104,6 @@ pub struct Place {
 /// Where a layer's fields come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// A container read for what it holds, without its other layers.
-    Record(RecordId),
     Placed(Place),
     /// A layer the object at a record is drawn with.
     Generated(RecordId, Generated),
@@ -282,7 +282,18 @@ impl<'d> Tree<'d> {
         placing: bool,
         load: &mut Load,
     ) -> Result<(), Error> {
-        let layer = self.record_layer(record, parent, Source::Record(record));
+        let layer = match self.of_record.get(&record) {
+            Some(&layer) => layer,
+            None => {
+                // Alone, so that it shows what it binds as the layers read whole do.
+                let guid = self.document.index.records[record].guid;
+                let expansion = self.document.expand_alone(guid);
+                let place = self.push_part(expansion.ok_or(Error::Unmatched)?);
+                let layer = self.record_layer(record, parent, Source::Placed(place));
+                self.parts[place.part].layers[place.occurrence] = Some(layer);
+                layer
+            }
+        };
         load.containers.push(layer);
         let index = &self.document.index;
         let is_page = index.is_page(record);

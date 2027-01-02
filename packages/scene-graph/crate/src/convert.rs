@@ -158,7 +158,7 @@ fn shared_style_type(record: &NodeChange) -> Option<StyleType> {
 }
 
 /// The layer an occurrence of a page makes, as `layer` gives it for its fields, with the outlines
-/// it takes from a component drawn at the size it has.
+/// it takes from a component drawn at the size it has, and text in the box Figma saved for it.
 ///
 /// # Errors
 /// Where the occurrence's fields cannot be read.
@@ -180,6 +180,16 @@ pub fn occurrence_layer(
                     outline.place(Affine::scale_non_uniform(scale[0], scale[1]));
                 }
             }
+        }
+        if layer.node_type == Kind::Text
+            && let Some([width, height]) = properties.derived_size(occurrence)
+        {
+            layer.derived_layout = Some(DerivedLayout {
+                x: None,
+                y: None,
+                width,
+                height,
+            });
         }
     }
     Ok(layer)

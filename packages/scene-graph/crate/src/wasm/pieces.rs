@@ -9,7 +9,7 @@ const ALIGNMENT: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Pieces {
-    packer: Packer,
+    packer: Packer<'static>,
     pub(super) bytes: Vec<u8>,
 }
 

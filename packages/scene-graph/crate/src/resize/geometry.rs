@@ -56,7 +56,7 @@ impl Layer {
 
     /// Whether the layer's saved glyphs run along a path rather than in lines.
     fn follows_path(&self) -> bool {
-        let glyphs = &self.text.derived_text_glyphs;
+        let glyphs = self.text.derived_text_glyphs.as_deref().unwrap_or_default();
         let turned = |rotation: Option<f64>| rotation.is_some_and(|rotation| rotation != 0.0);
         !glyphs.is_empty()
             && (self.vector.text_path_data.is_some()
@@ -87,7 +87,7 @@ impl Layer {
         if let Some(path) = &mut self.vector.text_path_box {
             path.scale(x, y);
         }
-        for glyph in &mut self.text.derived_text_glyphs {
+        for glyph in self.text.derived_text_glyphs.iter_mut().flatten() {
             glyph.x *= x;
             glyph.y *= y;
             glyph.scale_x = Some(glyph.scale_x.unwrap_or(1.0) * x);

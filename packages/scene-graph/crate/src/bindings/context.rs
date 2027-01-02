@@ -28,6 +28,9 @@ pub(super) struct Context<'a> {
     laid_out: RefCell<HashMap<RecordId, Rc<HashMap<Id, Id>>>>,
     pub(super) blobs: &'a Blobs<'a>,
     pub(super) layers: TiVec<OccurrenceId, Layer>,
+    /// The modes set on the records around the expanded one, nearest first: a component expanded
+    /// on its own is still in the modes of the frames that hold it.
+    around: Vec<(Id, Id)>,
 }
 
 impl<'a> Context<'a> {
@@ -37,7 +40,15 @@ impl<'a> Context<'a> {
         blobs: &'a Blobs<'a>,
         layers: TiVec<OccurrenceId, Layer>,
     ) -> Self {
+        let index = &records.document().index;
+        let root = layers.first().map(|root| root.source);
+        let holders = core::iter::successors(root, |&record| index.parent(record)).skip(1);
+        let around = holders
+            .filter_map(|holder| modes_set(&*records.prepared(holder).ok()??))
+            .flatten()
+            .collect();
         Self {
+            around,
             document: records.document(),
             variables,
             records,
@@ -60,17 +71,20 @@ impl<'a> Context<'a> {
         core::iter::successors(Some(occurrence), |&at| self.layer(at).parent.some())
     }
 
+    /// The modes set on a layer and on each layer above it, nearest first.
+    fn modes_from(&self, occurrence: OccurrenceId) -> impl Iterator<Item = &(Id, Id)> {
+        let layers = self.ancestry(occurrence);
+        layers
+            .flat_map(|at| &self.layer(at).modes)
+            .chain(&self.around)
+    }
+
     /// The mode a layer is in for a collection: the nearest mode set on it or above it, else
     /// the collection's default (`getNodeVariableModeId`).
     pub(super) fn mode(&self, occurrence: OccurrenceId, collection: &str) -> String {
-        self.ancestry(occurrence)
-            .find_map(|at| {
-                self.layer(at)
-                    .modes
-                    .iter()
-                    .find(|(set, mode)| set == collection && self.variables.holds_mode(set, mode))
-                    .map(|(_, mode)| mode.clone())
-            })
+        self.modes_from(occurrence)
+            .find(|(set, mode)| set == collection && self.variables.holds_mode(set, mode))
+            .map(|(_, mode)| mode.clone())
             .unwrap_or_else(|| self.variables.default_mode(collection).to_owned())
     }
 
@@ -177,12 +191,10 @@ impl<'a> Context<'a> {
             return false;
         }
         let mut placed: HashMap<Id, Id> = HashMap::new();
-        for at in self.ancestry(occurrence) {
-            for (collection, mode) in &self.layer(at).modes {
-                placed
-                    .entry(collection.clone())
-                    .or_insert_with(|| mode.clone());
-            }
+        for (collection, mode) in self.modes_from(occurrence) {
+            placed
+                .entry(collection.clone())
+                .or_insert_with(|| mode.clone());
         }
         let laid_out = self.laid_out_modes(layer.source);
         let bound = self.collections_under(layer.source);

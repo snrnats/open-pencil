@@ -1,6 +1,8 @@
+use open_pencil_fig::Blobs;
 use serde::Serialize;
 
-use super::{Error, Packer, utf16_length};
+use super::interner::Mark;
+use super::{Error, Kept, Packer, utf16_length};
 
 #[derive(Serialize)]
 struct Row {
@@ -47,4 +49,40 @@ fn text_is_measured_as_a_host_holds_it() {
         let units = u32::try_from(text.encode_utf16().count()).unwrap();
         assert_eq!(utf16_length(text.as_bytes()), units, "{text}");
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Outline {
+    commands_blob: u32,
+}
+
+#[derive(Serialize)]
+struct Kinds {
+    own: Outline,
+    again: Outline,
+    missing: Outline,
+    source: Kept<Outline>,
+}
+
+#[test]
+fn a_named_blob_is_written_once_however_often_a_layer_names_it() {
+    let blobs = Blobs::from_iter([&b"first"[..], b"second"]);
+    let row = Kinds {
+        own: Outline { commands_blob: 1 },
+        again: Outline { commands_blob: 1 },
+        missing: Outline { commands_blob: 7 },
+        source: Kept(Outline { commands_blob: 1 }),
+    };
+    let mut packer = Packer::with_blobs(&blobs);
+    packer.row(&row).unwrap();
+    let piece = packer.take().unwrap();
+    assert!(piece.ends_with(b"second"));
+    assert_eq!(packer.bytes.since(&Mark::default()).1, b"second");
+    // The outline, the one naming a blob the file lacks, and the kept blob with its own outline.
+    assert_eq!(packer.values.since(&Mark::default()).0.count(), 4);
+
+    let mut indexed = Packer::new();
+    indexed.row(&row).unwrap();
+    assert!(indexed.bytes.since(&Mark::default()).1.is_empty());
 }

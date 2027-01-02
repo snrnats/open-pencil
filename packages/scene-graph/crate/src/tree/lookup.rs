@@ -80,7 +80,7 @@ impl Tree<'_> {
 
     pub(super) fn record_of(&self, source: Source) -> RecordId {
         match source {
-            Source::Record(record) | Source::Generated(record, _) => record,
+            Source::Generated(record, _) => record,
             Source::Placed(place) => self.occurrence(place).record,
         }
     }

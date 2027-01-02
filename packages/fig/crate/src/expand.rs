@@ -290,6 +290,8 @@ pub struct Expansion<'a> {
     /// The page expanded, whose slot content frames are not its layers; none for a component or
     /// an instance.
     page: Option<RecordId>,
+    /// Whether only the record asked for is expanded, without the layers in it.
+    alone: bool,
     pub occurrences: TiVec<OccurrenceId, Occurrence>,
     pub steps: Vec<Step>,
     pub bound: Vec<Bound>,
@@ -327,6 +329,14 @@ impl<'a> Expansion<'a> {
         Expansion::from(index, left_out, record, None, false)
     }
 
+    /// Expands a record without the layers in it, for a container read for only some of them.
+    pub(crate) fn alone(index: &'a Index, left_out: &'a GuidSet, record: RecordId) -> Self {
+        let mut expansion = Expansion::empty(index, left_out, None, false);
+        expansion.alone = true;
+        expansion.expand(record, &[], Vec::new(), 0, None, OccurrenceId::NONE, None);
+        expansion
+    }
+
     /// The components a definition's expansion enters, with the record that chose each.
     pub(crate) fn choices(
         index: &'a Index,
@@ -347,6 +357,7 @@ impl<'a> Expansion<'a> {
         Expansion {
             index,
             page,
+            alone: false,
             occurrences: TiVec::new(),
             steps: Vec::new(),
             bound: Vec::new(),
@@ -965,6 +976,9 @@ impl<'a> Expansion<'a> {
         rank: u32,
         me: OccurrenceId,
     ) {
+        if self.alone {
+            return;
+        }
         let index = self.index;
         let mut routed = self.route(parent, layers);
         let at_page = Some(parent) == self.page;

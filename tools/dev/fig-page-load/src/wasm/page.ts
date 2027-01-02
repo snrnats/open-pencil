@@ -1,14 +1,15 @@
-import { PackedReader } from '@open-pencil/scene-graph/packed'
+import type { SceneNode } from '@open-pencil/scene-graph'
+import { PackedLayerReader } from '@open-pencil/scene-graph/packed'
 import { toError } from '@open-pencil/std/errors'
 
 import type { Opening, Piece, Report } from './types'
 
-/** Opens a page in a worker, reading its packed layers here as they arrive, as an editor would. */
+/** Opens a page in a worker, making an editor's layers of its packed ones here as they arrive. */
 function open(opening: Opening): Promise<Report> {
   return new Promise((resolve, reject) => {
     const worker = new Worker('/worker.js')
-    const reader = new PackedReader()
-    const rows: unknown[] = []
+    const reader = new PackedLayerReader()
+    const nodes = new Map<string, SceneNode>()
     let reading = 0
     let longest = 0
     const started = performance.now()
@@ -16,7 +17,7 @@ function open(opening: Opening): Promise<Report> {
       if ('piece' in data) {
         const start = performance.now()
         try {
-          for (const row of reader.read(data.piece)) rows.push(row)
+          for (const node of reader.read(data.piece)) nodes.set(node.id, node)
         } catch (error) {
           worker.terminate()
           reject(toError(error))
@@ -27,14 +28,18 @@ function open(opening: Opening): Promise<Report> {
         longest = Math.max(longest, time)
         return
       }
+      const overridesFrom = performance.now()
+      reader.recordOverrides((id) => nodes.get(id))
+      const overrides = performance.now() - overridesFrom
       const count = (name: string, value: number) => ({ name, value, live: 0, peak: 0, heap: 0 })
       resolve({
         ...data,
         steps: [
           ...data.steps,
-          count('main thread: read', reading),
+          count('main thread: layers', reading),
           count('main thread: longest piece', longest),
-          count('main thread: rows', rows.length),
+          count('main thread: overrides', overrides),
+          count('main thread: layers made', nodes.size),
           count('all, with the handoff', performance.now() - started)
         ]
       })

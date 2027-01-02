@@ -13,6 +13,7 @@ mod serializer;
 use std::collections::HashMap;
 use std::fmt;
 
+use open_pencil_fig::Blobs;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::Serialize;
 
@@ -84,9 +85,29 @@ fn word(tag: Tag, payload: usize) -> Result<u32, Error> {
     Ok((tag as u32) << TAG_SHIFT | payload)
 }
 
+/// The fields that name a document's blob by its index, as `isBlobIndexField` lists them in
+/// `packages/fig/src/node-change/blobs.ts`.
+const BLOB_FIELDS: [&str; 3] = ["commandsBlob", "vectorNetworkBlob", "dataBlob"];
+
+/// What a layer keeps of its record, where the scene graph holds each blob in an object of its
+/// own (`PreservedFigmaBlob` in `packages/fig/src/node-change/payload.ts`). Any other format
+/// writes what it holds.
+#[derive(Debug, Serialize)]
+#[serde(rename = "$openPencilKept")]
+pub(crate) struct Kept<T>(pub(crate) T);
+
+const KEPT: &str = "$openPencilKept";
+const KEPT_BLOB: &str = "__openPencilFigmaBlob";
+
 /// Packs rows, keeping what it wrote so later rows can name it.
 #[derive(Default)]
-pub struct Packer {
+pub struct Packer<'b> {
+    /// The blobs to write in place of their indexes; without them the indexes stay.
+    blobs: Option<&'b Blobs<'b>>,
+    /// The word for each blob written, by its index and whether it is kept.
+    blob_at: FxHashMap<(u32, bool), u32>,
+    /// Whether what is being written is kept from a record.
+    kept: bool,
     numbers: Vec<f64>,
     number_at: FxHashMap<u64, u32>,
     strings: Interner<u8>,
@@ -117,10 +138,19 @@ struct Sent {
     templates: usize,
 }
 
-impl Packer {
+impl<'b> Packer<'b> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Writes a blob's bytes wherever a field names one that `blobs` has.
+    #[must_use]
+    pub fn with_blobs(blobs: &'b Blobs<'b>) -> Self {
+        Self {
+            blobs: Some(blobs),
+            ..Self::default()
+        }
     }
 
     /// Adds an object as the next row.

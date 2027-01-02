@@ -154,6 +154,21 @@ pub unsafe extern "C" fn pack_trees(pointer: *mut u8, length: usize) -> i32 {
     unsafe { respond(pointer, length, |document| trees::pack(&document.records())) }
 }
 
+/// Packs the layers the `.fig` file the host wrote at `pointer` opens as, as one piece. Returns the
+/// length of the bytes at `result`, or -1 with `result` holding why.
+///
+/// # Safety
+/// `pointer` and `length` must come from one `alloc` call, and the host must not use them after.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pack_opened(pointer: *mut u8, length: usize) -> i32 {
+    // SAFETY: the caller passes back what `alloc` gave.
+    unsafe {
+        respond(pointer, length, |document| {
+            trees::pack_opened(&document.records())
+        })
+    }
+}
+
 /// Reads the variables of the `.fig` file the host wrote at `pointer`. Returns the length of the
 /// JSON at `result`, or -1 with `result` holding why the file could not be read.
 ///

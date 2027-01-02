@@ -3,7 +3,10 @@
 use rustc_hash::FxHashMap;
 use serde::{Serialize, Serializer, ser};
 
-use super::{Error, FALSE, NULL, Packer, TRUE, Tag, length, word};
+use super::{
+    BLOB_FIELDS, Error, FALSE, KEPT, KEPT_BLOB, LIMIT, NULL, Packer, TAG_SHIFT, TRUE, Tag, length,
+    word,
+};
 
 /// The keys objects have, in order, as a tree: a shape is its last key, after the shape of the
 /// keys before it.
@@ -13,6 +16,8 @@ pub(super) struct Shapes {
     links: Vec<[u32; 2]>,
     /// The shape that last followed each, which the next object likely has too.
     followed: Vec<u32>,
+    /// Whether each ends with a field that names a blob.
+    names_blob: Vec<bool>,
     after: FxHashMap<[u32; 2], u32>,
 }
 
@@ -30,8 +35,8 @@ impl Shapes {
 }
 
 /// A list or an object being written.
-pub(super) struct Open<'p> {
-    packer: &'p mut Packer,
+pub(super) struct Open<'p, 'b> {
+    packer: &'p mut Packer<'b>,
     start: usize,
     /// The object's shape so far; none for a list.
     shape: Option<u32>,
@@ -39,11 +44,12 @@ pub(super) struct Open<'p> {
     variant: Option<&'static str>,
 }
 
-impl Packer {
-    fn open(&mut self, shape: Option<u32>) -> Open<'_> {
+impl<'b> Packer<'b> {
+    fn open(&mut self, shape: Option<u32>) -> Open<'_, 'b> {
         if self.shapes.links.is_empty() {
             self.shapes.links.push([EMPTY, NULL]);
             self.shapes.followed.push(EMPTY);
+            self.shapes.names_blob.push(false);
         }
         let start = self.open.len();
         self.open.push(0);
@@ -64,15 +70,37 @@ impl Packer {
                 return Ok(likely);
             }
         }
+        let names_blob = BLOB_FIELDS.contains(&key);
         let key = length(self.strings.intern(key.as_bytes()))?;
         let next = length(self.shapes.links.len())?;
         let after = *self.shapes.after.entry([shape, key]).or_insert(next);
         if after == next {
             self.shapes.links.push([shape, key]);
             self.shapes.followed.push(EMPTY);
+            self.shapes.names_blob.push(names_blob);
         }
         self.shapes.followed[shape as usize] = after;
         Ok(after)
+    }
+
+    /// The blob a field's word names by index, or the word itself for one the document lacks.
+    fn blob(&mut self, named: u32) -> Result<u32, Error> {
+        let index = named & (LIMIT - 1);
+        let blob = self.blobs.and_then(|blobs| blobs.get(index));
+        let Some(blob) = blob.filter(|_| named >> TAG_SHIFT == Tag::Integer as u32) else {
+            return Ok(named);
+        };
+        if let Some(&written) = self.blob_at.get(&(index, self.kept)) {
+            return Ok(written);
+        }
+        let bytes = word(Tag::Bytes, self.bytes.intern(blob))?;
+        let written = if self.kept {
+            self.variant(KEPT_BLOB, bytes)?
+        } else {
+            bytes
+        };
+        self.blob_at.insert((index, self.kept), written);
+        Ok(written)
     }
 
     /// An object whose one field is a variant's name.
@@ -84,7 +112,7 @@ impl Packer {
     }
 }
 
-impl Open<'_> {
+impl Open<'_, '_> {
     fn named(&mut self, key: &str) -> Result<(), Error> {
         let shape = self.shape.ok_or(Error::Key)?;
         self.shape = Some(self.packer.shape_after(shape, key)?);
@@ -92,7 +120,12 @@ impl Open<'_> {
     }
 
     fn value(&mut self, value: &(impl Serialize + ?Sized)) -> Result<(), Error> {
-        let word = value.serialize(Writer(self.packer))?;
+        let mut word = value.serialize(Writer(self.packer))?;
+        if let Some(shape) = self.shape
+            && self.packer.shapes.names_blob[shape as usize]
+        {
+            word = self.packer.blob(word)?;
+        }
         self.packer.open.push(word);
         Ok(())
     }
@@ -131,18 +164,18 @@ macro_rules! numbers {
 }
 
 /// Serializes into a packer, giving the word for the value.
-pub(super) struct Writer<'p>(pub(super) &'p mut Packer);
+pub(super) struct Writer<'p, 'b>(pub(super) &'p mut Packer<'b>);
 
-impl<'p> Serializer for Writer<'p> {
+impl<'p, 'b> Serializer for Writer<'p, 'b> {
     type Ok = u32;
     type Error = Error;
-    type SerializeSeq = Open<'p>;
-    type SerializeTuple = Open<'p>;
-    type SerializeTupleStruct = Open<'p>;
-    type SerializeTupleVariant = Open<'p>;
-    type SerializeMap = Open<'p>;
-    type SerializeStruct = Open<'p>;
-    type SerializeStructVariant = Open<'p>;
+    type SerializeSeq = Open<'p, 'b>;
+    type SerializeTuple = Open<'p, 'b>;
+    type SerializeTupleStruct = Open<'p, 'b>;
+    type SerializeTupleVariant = Open<'p, 'b>;
+    type SerializeMap = Open<'p, 'b>;
+    type SerializeStruct = Open<'p, 'b>;
+    type SerializeStructVariant = Open<'p, 'b>;
 
     numbers! {
         serialize_i8: i8, serialize_i16: i16, serialize_i32: i32,
@@ -218,10 +251,17 @@ impl<'p> Serializer for Writer<'p> {
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
         self,
-        _: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<u32, Error> {
-        value.serialize(self)
+        if name != KEPT {
+            return value.serialize(self);
+        }
+        let Self(packer) = self;
+        packer.kept = true;
+        let written = value.serialize(Writer(packer));
+        packer.kept = false;
+        written
     }
 
     fn serialize_newtype_variant<T: Serialize + ?Sized>(
@@ -237,15 +277,15 @@ impl<'p> Serializer for Writer<'p> {
         open.close()
     }
 
-    fn serialize_seq(self, _: Option<usize>) -> Result<Open<'p>, Error> {
+    fn serialize_seq(self, _: Option<usize>) -> Result<Open<'p, 'b>, Error> {
         Ok(self.0.open(None))
     }
 
-    fn serialize_tuple(self, _: usize) -> Result<Open<'p>, Error> {
+    fn serialize_tuple(self, _: usize) -> Result<Open<'p, 'b>, Error> {
         Ok(self.0.open(None))
     }
 
-    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Open<'p>, Error> {
+    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Open<'p, 'b>, Error> {
         Ok(self.0.open(None))
     }
 
@@ -255,17 +295,17 @@ impl<'p> Serializer for Writer<'p> {
         _: u32,
         name: &'static str,
         _: usize,
-    ) -> Result<Open<'p>, Error> {
+    ) -> Result<Open<'p, 'b>, Error> {
         let mut open = self.0.open(None);
         open.variant = Some(name);
         Ok(open)
     }
 
-    fn serialize_map(self, _: Option<usize>) -> Result<Open<'p>, Error> {
+    fn serialize_map(self, _: Option<usize>) -> Result<Open<'p, 'b>, Error> {
         Ok(self.0.open(Some(EMPTY)))
     }
 
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Open<'p>, Error> {
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Open<'p, 'b>, Error> {
         Ok(self.0.open(Some(EMPTY)))
     }
 
@@ -275,14 +315,14 @@ impl<'p> Serializer for Writer<'p> {
         _: u32,
         name: &'static str,
         _: usize,
-    ) -> Result<Open<'p>, Error> {
+    ) -> Result<Open<'p, 'b>, Error> {
         let mut open = self.0.open(Some(EMPTY));
         open.variant = Some(name);
         Ok(open)
     }
 }
 
-impl ser::SerializeMap for Open<'_> {
+impl ser::SerializeMap for Open<'_, '_> {
     type Ok = u32;
     type Error = Error;
 
@@ -309,7 +349,7 @@ impl ser::SerializeMap for Open<'_> {
 /// What adds to a list, or to an object under the key it names.
 macro_rules! parts {
     ($($kind:ident::$method:ident$(($key:ident))?),*) => {
-        $(impl ser::$kind for Open<'_> {
+        $(impl ser::$kind for Open<'_, '_> {
             type Ok = u32;
             type Error = Error;
 

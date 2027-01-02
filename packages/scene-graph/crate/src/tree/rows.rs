@@ -8,28 +8,30 @@ use open_pencil_fig::model::{ComponentPropAssignment, GUID, Matrix, NodeChange, 
 use serde::Serialize;
 
 use super::{
-    Details, Fields, Links, OverriddenField, Overrides, PropertyCopy, SourceMetadata, Tree,
+    Details, Fields, LayerId, Links, OverriddenField, Overrides, PropertyCopy, SourceMetadata, Tree,
 };
+use crate::packed::Kept;
 use crate::variables::Id;
 
 impl Details {
     /// A row for each layer of the tree these are of, in the tree's order.
     pub fn rows<'l>(&'l self, tree: &'l Tree<'_>) -> impl Iterator<Item = TreeRow<'l>> {
+        tree.ids().map(|at| self.row(tree, at))
+    }
+
+    pub(super) fn row<'l>(&'l self, tree: &'l Tree<'_>, at: LayerId) -> TreeRow<'l> {
         let id = |layer| tree[layer].id.as_str();
-        let layers = tree.ids().zip(tree.layers());
-        let said = self.links.iter().zip(&self.sources);
-        layers.zip(said).map(move |((at, layer), (links, source))| {
-            let overrides = self.overrides.get(&at);
-            TreeRow {
-                id: &layer.id,
-                parent_id: layer.parent.map(id),
-                child_ids: layer.children.iter().copied().map(id).collect(),
-                component_id: layer.component.map(id),
-                links,
-                overrides: overrides.map(overridden).unwrap_or_default(),
-                source: Source::of(&layer.id, source),
-            }
-        })
+        let layer = &tree[at];
+        let overrides = self.overrides.get(&at);
+        TreeRow {
+            id: &layer.id,
+            parent_id: layer.parent.map(id),
+            child_ids: layer.children.iter().copied().map(id).collect(),
+            component_id: layer.component.map(id),
+            links: &self.links[at],
+            overrides: overrides.map(overridden).unwrap_or_default(),
+            source: Source::of(&layer.id, &self.sources[at]),
+        }
     }
 }
 
@@ -38,14 +40,14 @@ impl Details {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeRow<'l> {
-    id: &'l str,
-    parent_id: Option<&'l str>,
-    child_ids: Vec<&'l str>,
-    component_id: Option<&'l str>,
+    pub(super) id: &'l str,
+    pub(super) parent_id: Option<&'l str>,
+    pub(super) child_ids: Vec<&'l str>,
+    pub(super) component_id: Option<&'l str>,
     #[serde(flatten)]
-    links: &'l Links,
-    overrides: BTreeMap<&'l str, Vec<String>>,
-    source: Source<'l>,
+    pub(super) links: &'l Links,
+    pub(super) overrides: BTreeMap<&'l str, Vec<String>>,
+    pub(super) source: Source<'l>,
 }
 
 /// The fields an instance overrides, by the path of the layer they are on, its own under an empty
@@ -79,11 +81,11 @@ fn names(fields: &Fields) -> Vec<String> {
 /// file, and without the fields edited since the file was read, of which there are none.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Source<'l> {
+pub(super) struct Source<'l> {
     format: Option<&'static str>,
     id: Option<Id>,
     order_key: Option<&'l str>,
-    fig: FigSource<'l>,
+    fig: Kept<FigSource<'l>>,
 }
 
 #[derive(Serialize)]
@@ -133,7 +135,7 @@ impl<'l> Source<'l> {
             format: record.map(|_| "fig"),
             id: guid.map(|guid| guid_string(guid.packed())),
             order_key: source.order_key.as_deref(),
-            fig: FigSource {
+            fig: Kept(FigSource {
                 raw_size: record.and_then(NodeChange::size),
                 raw_transform: record.and_then(NodeChange::transform),
                 raw_node_fields: RawNodeFields {
@@ -154,7 +156,7 @@ impl<'l> Source<'l> {
                 derived_symbol_data_layout_version: record
                     .and_then(NodeChange::derived_symbol_data_layout_version),
                 uniform_scale_factor: source.uniform_scale_factor,
-            },
+            }),
         }
     }
 }

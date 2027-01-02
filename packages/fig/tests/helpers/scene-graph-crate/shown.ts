@@ -17,10 +17,10 @@ import { TREE_FIELDS } from './trees'
 type Fields = Record<string, unknown>
 
 /** The fields no part of the crate gives a layer yet; one it starts giving must leave this list. */
-const NOT_SHOWN: ReadonlySet<string> = new Set(['keyframeTracks', 'motionPresets'])
+export const NOT_SHOWN: ReadonlySet<string> = new Set(['keyframeTracks', 'motionPresets'])
 
 /** A connector's ends name the layers they join, which the crate does not look up yet. */
-const JOINED_LAYERS: ReadonlySet<string> = new Set(['connectorStart', 'connectorEnd'])
+export const JOINED_LAYERS: ReadonlySet<string> = new Set(['connectorStart', 'connectorEnd'])
 
 const TEMPLATE_LAYOUT = [
   'layoutMode',
@@ -33,7 +33,7 @@ const TEMPLATE_LAYOUT = [
 ]
 
 /** What a generated frame takes from its type's template, which the crate does not have yet. */
-const FROM_TEMPLATE: Partial<Record<SceneNode['type'], ReadonlySet<string>>> = {
+export const FROM_TEMPLATE: Partial<Record<SceneNode['type'], ReadonlySet<string>>> = {
   STICKY: new Set([...TEMPLATE_LAYOUT, 'primaryAxisSizing', 'itemSpacing', 'minHeight', 'fills']),
   SHAPE_WITH_TEXT: new Set([
     ...TEMPLATE_LAYOUT,
@@ -47,9 +47,6 @@ const FROM_TEMPLATE: Partial<Record<SceneNode['type'], ReadonlySet<string>>> = {
   ]),
   CONNECTOR: new Set(['connectorLineType'])
 }
-
-/** Lists the reader leaves unset where a layer's own are dropped. */
-const NONE_IS_EMPTY: ReadonlySet<string> = new Set(['derivedTextGlyphs'])
 
 const defaults = new Map<SceneNode['type'], SceneNode>()
 
@@ -93,8 +90,7 @@ function layerDifferences(node: SceneNode, crate: Fields, blobs: BlobIndexes): s
     // Only a field left out has its default: null can mean something else, such as a gap that
     // follows another.
     const [mine, shown] = [reader, built].map((layer: Fields) => {
-      const value = layer[field] === undefined ? Reflect.get(fallback, field) : layer[field]
-      return plain(NONE_IS_EMPTY.has(field) ? (value ?? []) : value)
+      return plain(layer[field] === undefined ? Reflect.get(fallback, field) : layer[field])
     })
     if (sameField(field, mine, shown)) continue
     differences.push(difference(`${node.id} ${node.name} ${field}`, mine, shown))

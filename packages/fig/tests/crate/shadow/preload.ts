@@ -18,6 +18,11 @@ import {
   readerLayers,
   readLayersWithCrate
 } from '#fig-tests/helpers/scene-graph-crate/layers'
+import {
+  openedDifferences,
+  openPacked,
+  readerOpened
+} from '#fig-tests/helpers/scene-graph-crate/opened'
 import { readerShown, shownDifferences } from '#fig-tests/helpers/scene-graph-crate/shown'
 import {
   readerTrees,
@@ -45,9 +50,10 @@ type Input = { records: NodeChange[]; blobs: Uint8Array[] } | { file: Uint8Array
 /**
  * A read of a page, a component, or an instance; of a document's variables; of what its layers
  * take from the variables they bind, once materialized; of the layers its records make; of those
- * layers with the values their variables give them; or of the tree of layers it opens as.
+ * layers with the values their variables give them; of the tree of layers it opens as; or of those
+ * layers whole, as an editor holds them.
  */
-type DocumentKind = 'bindings' | 'layers' | 'shown' | 'trees'
+type DocumentKind = 'bindings' | 'layers' | 'shown' | 'trees' | 'opened'
 type LayerKind = 'page' | 'component' | 'instance'
 type Kind = LayerKind | 'variables' | DocumentKind
 
@@ -187,6 +193,7 @@ spyOn(materializeModule, 'materializeDocument').mockImplementation((records, blo
   capture(snapshot(records, blobs), 'layers', 'document')
   capture(snapshot(records, blobs), 'shown', 'document')
   capture(snapshot(records, blobs), 'trees', 'document')
+  capture(snapshot(records, blobs), 'opened', 'document')
   return materialize.materializeDocument(records, blobs, options)
 })
 spyOn(materializeModule, 'materializeFigArchive').mockImplementation((bytes, options) => {
@@ -195,6 +202,7 @@ spyOn(materializeModule, 'materializeFigArchive').mockImplementation((bytes, opt
   capture(input, 'layers', 'archive')
   capture(input, 'shown', 'archive')
   capture(input, 'trees', 'archive')
+  capture(input, 'opened', 'archive')
   return materialize.materializeFigArchive(bytes, options)
 })
 
@@ -263,8 +271,7 @@ async function compare({ kind, id, at, input }: Read): Promise<ShadowResult> {
     return result('skipped', `encoding: ${String(cause)}`)
   }
   if (kind === 'variables') return compareVariables(file, result)
-  if (kind === 'bindings' || kind === 'layers' || kind === 'shown' || kind === 'trees')
-    return DOCUMENT_COMPARISONS[kind](file, result)
+  if (isDocumentKind(kind)) return DOCUMENT_COMPARISONS[kind](file, result)
   let expected: InstanceOccurrence
   try {
     expected = readerRead(file, kind, id)
@@ -334,8 +341,11 @@ const DOCUMENT_COMPARISONS = {
   bindings: documentComparison(readerBindings, readBindingsWithCrate, bindingDifferences),
   layers: documentComparison(readerLayers, readLayersWithCrate, layerDifferences),
   shown: documentComparison(readerShown, readBoundLayersWithCrate, shownDifferences),
-  trees: documentComparison(readerTrees, readTreesWithCrate, treeDifferences)
+  trees: documentComparison(readerTrees, readTreesWithCrate, treeDifferences),
+  opened: documentComparison(readerOpened, openPacked, openedDifferences)
 } satisfies Record<DocumentKind, unknown>
+
+const isDocumentKind = (kind: Kind): kind is DocumentKind => kind in DOCUMENT_COMPARISONS
 
 afterEach(async () => {
   for (const shadowed of pending.splice(0)) results.push(await compare(shadowed))

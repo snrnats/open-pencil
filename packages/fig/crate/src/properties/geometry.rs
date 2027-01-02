@@ -24,6 +24,8 @@ pub struct Geometry {
     pub size: Option<[f64; 2]>,
     /// `m00, m01, m02, m10, m11, m12`.
     pub transform: Option<[f64; 6]>,
+    /// The size Figma saved for the layer as its instance draws it.
+    pub derived_size: Option<[f64; 2]>,
     pub outline_scale: OutlineScale,
 }
 
@@ -169,6 +171,9 @@ impl<'r> GeometryReplay<'r> {
             shape.transform = Some(matrix(transform));
         }
         if matches!(layer.source, Source::Derived(_)) {
+            if let Some(size) = &entry.size {
+                shape.derived_size = Some([size.x, size.y]);
+            }
             if entry.fill_geometry.is_some() {
                 shape.outline_scale.fill = [1.0; 2];
             }
@@ -221,7 +226,10 @@ impl<'r> GeometryReplay<'r> {
             if place.node_type == Some(NodeType::Vector) {
                 shape.outline_scale.grow([factor; 2]);
             }
-            if let Some(size) = &mut shape.size {
+            for size in [&mut shape.size, &mut shape.derived_size]
+                .into_iter()
+                .flatten()
+            {
                 *size = scaled(*size, factor);
             }
             if let Some(transform) = &mut shape.transform {

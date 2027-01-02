@@ -15,6 +15,7 @@ interface SceneGraphCrateExports {
   read_trees(pointer: number, length: number): number
   pack_bound_layers(pointer: number, length: number): number
   pack_trees(pointer: number, length: number): number
+  pack_opened(pointer: number, length: number): number
   result(): number
   result_length(): number
 }
@@ -37,6 +38,7 @@ type Reader =
   | 'read_trees'
   | 'pack_bound_layers'
   | 'pack_trees'
+  | 'pack_opened'
 
 /** Whether an instance exports the crate's memory and the reader asked for, which an older build lacks. */
 function isExports(
@@ -47,7 +49,10 @@ function isExports(
 }
 
 /** Calls one of the crate's readers on a `.fig` file, in an instance of its own. */
-async function call(file: Uint8Array, reader: Reader): Promise<Uint8Array<ArrayBuffer>> {
+export async function callCrate(
+  file: Uint8Array,
+  reader: Reader
+): Promise<Uint8Array<ArrayBuffer>> {
   const instance = await WebAssembly.instantiate(await module(), {})
   const crate = instance.exports
   if (!isExports(crate, reader)) throw new Error(`scene-graph.wasm does not export ${reader}`)
@@ -69,7 +74,7 @@ export async function readWithCrate<T>(
   reader: Exclude<Reader, `pack_${string}`>,
   schema: v.GenericSchema<unknown, T>
 ): Promise<T> {
-  const text = new TextDecoder().decode(await call(file, reader))
+  const text = new TextDecoder().decode(await callCrate(file, reader))
   const parsed = v.safeParse(v.pipe(v.string(), v.parseJson(), schema), text)
   if (!parsed.success) throw new Error(`${reader} wrote an unexpected shape`)
   return parsed.output
@@ -84,7 +89,7 @@ export async function expectSamePacked(
   reader: Extract<Reader, `pack_${string}`>,
   read: readonly unknown[][]
 ): Promise<void> {
-  const bytes = await call(file, reader)
+  const bytes = await callCrate(file, reader)
   const lengths = new DataView(bytes.buffer)
   const packed = new PackedReader()
   let at = 0

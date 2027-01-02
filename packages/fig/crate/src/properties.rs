@@ -274,6 +274,12 @@ impl<'a> Properties<'a> {
         self.geometry[occurrence].outline_scale
     }
 
+    /// The size Figma saved for an occurrence as the instances around it draw it, if it did.
+    #[must_use]
+    pub fn derived_size(&self, occurrence: OccurrenceId) -> Option<[f64; 2]> {
+        self.geometry[occurrence].derived_size
+    }
+
     fn replay(&self, occurrence: OccurrenceId, replay: &mut Replay) -> crate::Result<()> {
         for step in self.steps(occurrence)? {
             match step {

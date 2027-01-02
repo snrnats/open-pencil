@@ -4,9 +4,13 @@ use std::error::Error;
 
 use open_pencil_fig::Records;
 use serde::{Serialize, Serializer};
+use typed_index_collections::TiVec;
 
 use super::pages::{Page, page_id};
 use super::pieces::Pieces;
+use crate::bindings::bound_values;
+use crate::convert::{bind_page, occurrence_layer};
+use crate::packed::Packer;
 use crate::tree::{Details, Tree};
 use crate::variables::Variables;
 
@@ -64,4 +68,32 @@ pub(super) fn pack<'d>(records: &'d Records<'d>) -> Result<Vec<u8>, Box<dyn Erro
         pieces.add(layers.details.rows(&layers.tree))?;
     }
     Ok(pieces.bytes)
+}
+
+/// The layers of every page as an editor holds them, packed as one piece with the blobs they name.
+pub(super) fn pack_opened(records: &Records<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
+    let document = records.document();
+    let (variables, _) = Variables::read(document)?;
+    let blobs = document.blobs()?;
+    let mut tree = Tree::open(records)?;
+    for page in 0..document.index.pages.len() {
+        tree = tree.load_page(page)?;
+    }
+    let layer_records = tree.records()?;
+    let details = layer_records.details(&variables)?;
+    let mut packer = Packer::with_blobs(&blobs);
+    for (at, part) in layer_records.parts().iter().enumerate() {
+        let bound = bound_values(part, &variables, &blobs)?;
+        let occurrences = part.expansion().occurrences.keys();
+        let layers = occurrences.map(|occurrence| occurrence_layer(part, occurrence, &blobs));
+        let mut layers = layers.collect::<open_pencil_fig::Result<TiVec<_, _>>>()?;
+        bind_page(part.expansion(), &mut layers, &bound);
+        for layer in details.opened(&tree, at, layers) {
+            packer.row(&layer)?;
+        }
+    }
+    for layer in details.opened_generated(&tree) {
+        packer.row(&layer)?;
+    }
+    Ok(packer.take()?)
 }

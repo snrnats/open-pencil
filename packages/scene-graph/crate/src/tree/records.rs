@@ -9,7 +9,7 @@ use open_pencil_fig::{Properties, Result};
 use super::links::links;
 use super::overrides::overrides;
 use super::source::sources;
-use super::{Details, LayerId, Source, Tree};
+use super::{Details, LayerId, Place, Source, Tree};
 use crate::variables::Variables;
 
 /// The records a tree's layers are converted from, each combined when first asked for and then
@@ -39,7 +39,7 @@ impl<'t> LayerRecords<'t> {
     }
 
     /// The field values of every expansion the tree's layers come from: its loaded pages, and the
-    /// components they use from elsewhere.
+    /// components they use from elsewhere with the containers above them.
     pub fn parts(&self) -> &[Properties<'t>] {
         &self.parts
     }
@@ -56,6 +56,13 @@ impl Tree<'_> {
         })
     }
 
+    /// The layer an occurrence made, which is not the one it became where another expansion placed
+    /// that first.
+    pub(super) fn made_from(&self, place: Place) -> Option<LayerId> {
+        let layer = *self.parts[place.part].layers.get(place.occurrence)?;
+        layer.filter(|&layer| self[layer].source == Source::Placed(place))
+    }
+
     /// Visits every layer that has a record, with the record's fields as the layer holds them. The
     /// layers another layer is drawn with have none.
     pub(super) fn each_record(
@@ -64,22 +71,10 @@ impl Tree<'_> {
         mut visit: impl FnMut(LayerId, &Rc<NodeChange>),
     ) -> Result<()> {
         for (part, (expanded, fields)) in self.parts.iter().zip(&records.parts).enumerate() {
-            for (at, layer) in expanded.layers.iter_enumerated() {
-                let Some(layer) = *layer else { continue };
-                // A layer two expansions place is converted from the one that made it.
-                if let Source::Placed(place) = self[layer].source
-                    && place.part == part
-                    && place.occurrence == at
-                {
-                    visit(layer, &fields.of(place.occurrence)?);
+            for occurrence in expanded.layers.keys() {
+                if let Some(layer) = self.made_from(Place { part, occurrence }) {
+                    visit(layer, &fields.of(occurrence)?);
                 }
-            }
-        }
-        for layer in self.ids() {
-            if let Source::Record(record) = self[layer].source
-                && let Some(record) = self.records.completed(record)?
-            {
-                visit(layer, &record);
             }
         }
         Ok(())
