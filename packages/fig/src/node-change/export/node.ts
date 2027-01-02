@@ -1,4 +1,4 @@
-import { variantSet } from '#fig/document/component/links'
+import { savedPropertyCopies, variantSet } from '#fig/document/component/links'
 import type { DerivedSymbolOverride } from '#fig/instance-overrides/types'
 import { effectiveFigmaSourcePayload } from '#fig/source-metadata'
 /* eslint-disable max-lines */
@@ -33,6 +33,7 @@ import { appendAll } from '@open-pencil/std/arrays'
 
 import { exportCanvasGuides } from '../canvas-guides'
 import { GENERATED_FRAMES_WRITTEN_AS_FRAMES } from '../generated/frames'
+import { writeGridFields, writeGridSizing } from '../grid/write'
 import {
   derivedOutlines,
   instanceExportAddress,
@@ -79,7 +80,12 @@ import { writeOwnInstanceName } from './instance-name'
 import { interactionClaimOverrides } from './interaction-claims'
 import { namesMissingComponent } from './missing-component'
 import { mergeOverrides, serializeRuntimePropertyOverrides } from './override-claims'
-import { boundPropertyGuid, variantPropertyCopies, writtenSetProperties } from './property-copies'
+import {
+  boundPropertyGuid,
+  propertyGuidIn,
+  variantPropertyCopies,
+  writtenSetProperties
+} from './property-copies'
 import { exportedNode } from './resolved-bindings'
 import {
   applyKeptFields,
@@ -163,6 +169,15 @@ function applyDeletedFrom(
   })
 }
 
+function instanceTextWriter(context: SceneNodeToKiwiContext) {
+  if (!context.fontDigestMap) return undefined
+  return (target: SceneNode) => {
+    const record: KiwiNodeChange = {}
+    serializeText(context, nodeToSerialize(context, target), record)
+    return record.derivedTextData
+  }
+}
+
 function applyInstancePayload(
   context: SceneNodeToKiwiContext,
   node: SceneNode,
@@ -192,7 +207,7 @@ function applyInstancePayload(
     mergeOverrides(
       symbolOverrides,
       serializeRuntimePropertyOverrides(context, node, localIdCounter, (target) =>
-        overridableNodeFields(context, target)
+        overridableNodeFields(context, target, localIdCounter)
       )
     )
     const ownPath = instanceExportAddress(node, node, instanceGuidResolver(context, localIdCounter))
@@ -219,7 +234,8 @@ function applyInstancePayload(
       size: exportNodeSize(target),
       transform: exportNodeTransform(context, target),
       ...derivedOutlines(context.graph, target, (bytes) => context.blobs.add(bytes))
-    })
+    }),
+    instanceTextWriter(context)
   )
   if (node.source.fig.derivedSymbolDataLayoutVersion != null) {
     nc.derivedSymbolDataLayoutVersion = node.source.fig.derivedSymbolDataLayoutVersion
@@ -385,9 +401,19 @@ function applyPropertyDefinitions(
     node.type === 'COMPONENT_SET'
       ? writtenSetProperties(context, node)
       : node.componentPropertyDefinitions
+  const owner = node.type === 'COMPONENT' ? node : undefined
   const componentPropDefs = definitions.map((def) =>
-    propertyDefinitionRecord(context, def, undefined, localIdCounter)
+    propertyDefinitionRecord(
+      context,
+      def,
+      propertyGuidIn(context, owner, def.id, localIdCounter),
+      localIdCounter
+    )
   )
+  const savedLinksToFormerSet = owner ? savedPropertyCopies(owner).length > 0 : false
+  if (savedLinksToFormerSet) {
+    saved.supersede('componentPropDefs')
+  }
   // The saved definitions lack the ones a set's variants added since, which their copies link
   // to, so the set writes them all.
   if (definitions.length > node.componentPropertyDefinitions.length)
@@ -739,7 +765,8 @@ function applyNodeStateProps(node: SceneNode, nc: KiwiNodeChange): void {
  */
 export function overridableNodeFields(
   context: SceneNodeToKiwiContext,
-  source: SceneNode
+  source: SceneNode,
+  localIdCounter: { value: number }
 ): KiwiNodeChange {
   const node = nodeToSerialize(context, source)
   const nc: KiwiNodeChange = {}
@@ -749,6 +776,7 @@ export function overridableNodeFields(
   applyNodeVisualProps({ ...context, fontDigestMap: undefined }, node, nc, saved)
   applyKeptFields(node, nc, saved)
   context.serializeLayoutProps(node, nc)
+  writeGridSizing(context, localIdCounter, node, nc)
   applyVariableModes(context, node, nc)
   return nc
 }
@@ -811,6 +839,7 @@ export function sceneNodeToKiwiWithContext(
   if (strokePaints.length > 0) nc.strokePaints = strokePaints
 
   context.serializeLayoutProps(node, nc)
+  writeGridFields(context, localIdCounter, node, nc, saved)
   context.serializeGeometry(nodeForGeometryExport(node, saved), nc, context.blobs, (id) =>
     exportedStyleReference(context, id, 'FILL')
   )

@@ -34,7 +34,8 @@ function commandsOf(blob: Uint8Array): { commands: number[]; coordinates: number
   return { commands, coordinates }
 }
 
-function sameOutline(reader: Uint8Array, crate: Uint8Array): boolean {
+/** Whether two outlines' path commands draw the same. */
+export function sameOutline(reader: Uint8Array, crate: Uint8Array): boolean {
   if (Bun.hash(reader) === Bun.hash(crate)) return true
   const [mine, theirs] = [reader, crate].map(commandsOf)
   if (!Bun.deepEquals(mine.commands, theirs.commands)) return false

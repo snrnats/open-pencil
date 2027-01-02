@@ -14,6 +14,7 @@ import type { SceneNode } from '@open-pencil/scene-graph'
 import type { GUID } from '@open-pencil/scene-graph/primitives'
 import { expectDefined } from '@open-pencil/test-support/assert'
 import { guid } from '@open-pencil/test-support/fig/guid'
+import { solid } from '@open-pencil/test-support/paints'
 import { readFixtureBytes } from '@open-pencil/test-support/paths'
 
 const STYLE = guid(30)
@@ -101,7 +102,7 @@ test('a bound stroke weight and bound gaps show in both readers', async () => {
   const frame = await shownInBoth({
     type: 'FRAME',
     strokeWeight: 1,
-    strokePaints: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0, a: 1 }, opacity: 1, visible: true }],
+    strokePaints: [solid(0, 0, 0)],
     variableConsumptionMap: boundTo({
       STROKE_WEIGHT: LENGTH,
       MIN_WIDTH: SIZE,

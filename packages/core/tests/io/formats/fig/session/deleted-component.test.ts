@@ -1,11 +1,22 @@
 import { afterEach, expect, test } from 'bun:test'
 
-import { createEditor } from '@open-pencil/core'
-import { exportFigFile, parseFigFile } from '@open-pencil/core/io/formats/fig'
+import {
+  createEditorWithRenderer,
+  disposeFlattenEditors,
+  loadInterRegular
+} from '#core-tests/helpers/flatten'
+
+import { exportFigFile } from '@open-pencil/core/io/formats/fig'
+import { svgToVectorPaths } from '@open-pencil/core/vector'
 import { parseFigBuffer } from '@open-pencil/fig'
 import { initCodec } from '@open-pencil/kiwi/fig/codec'
 import { guidToString } from '@open-pencil/kiwi/fig/guid'
 import { SceneGraph } from '@open-pencil/scene-graph'
+import { recordInstanceOverride } from '@open-pencil/scene-graph/instances'
+import { interactionTargetIds, type Interaction } from '@open-pencil/scene-graph/interactions'
+import { openTestEditor } from '@open-pencil/test-support/editor'
+import { reopenFig } from '@open-pencil/test-support/fig/fixtures'
+import { layerNamed } from '@open-pencil/test-support/traversal'
 
 import { serializeSceneGraph, deserializeSceneGraph } from '#core/kiwi/fig/parse/transfer'
 import {
@@ -21,6 +32,8 @@ afterEach(() => {
   opened = undefined
 })
 
+afterEach(disposeFlattenEditors)
+
 /** A Button component on the first page and an instance of it on a second. */
 function buttonDocument(): { graph: SceneGraph; button: string } {
   const graph = new SceneGraph()
@@ -31,17 +44,16 @@ function buttonDocument(): { graph: SceneGraph; button: string } {
 }
 
 function deleteWithEditor(graph: SceneGraph, ids: string[]): void {
-  const editor = createEditor({ graph })
+  const editor = openTestEditor({ graph })
   editor.select(ids)
   editor.deleteSelected()
 }
 
-const recordsOf = (bytes: Uint8Array) =>
-  parseFigBuffer(bytes.slice().buffer as ArrayBuffer).nodeChanges
+const recordsOf = (bytes: Uint8Array) => parseFigBuffer(bytes.slice().buffer).nodeChanges
 
 /** The Use instance's labels and the Button layer, once every page of the file is read. */
 function reopen(bytes: Uint8Array) {
-  const { session, graph } = openReaderSession(bytes.slice().buffer as ArrayBuffer, 'all')
+  const { session, graph } = openReaderSession(bytes.slice().buffer, 'all')
   for (const page of session.pages) session.loadPage(page.id)
   const named = (name: string) => [...graph.getAllNodes()].find((node) => node.name === name)
   const use = named('Use')
@@ -69,6 +81,23 @@ test('a used main component deleted in OpenPencil saves as Figma keeps one', asy
   expect(labels).toEqual(['Go'])
   expect(buttonParent?.internalOnly).toBe(true)
   expect(reopened?.deletedFrom).toEqual(firstPage?.guid ? [guidToString(firstPage.guid)] : [])
+})
+
+test('a used main component vectorized into a frame still saves and reopens', async () => {
+  await initCodec()
+  const { graph, button } = buttonDocument()
+  const editor = openTestEditor({ graph })
+  const vectorized = svgToVectorPaths(
+    '<svg viewBox="0 0 10 10"><path d="M0 0 H10 V10 H0 Z" fill="#336699"/></svg>',
+    { width: 100, height: 100 }
+  )
+  if (!vectorized) throw new Error('Missing vector paths')
+  editor.replaceNodeWithVectorFrame(button, vectorized)
+  const records = recordsOf(await exportFigFile(graph))
+  const symbol = records.find((record) => record.type === 'SYMBOL')
+  const internal = records.find((record) => record.internalOnly)
+  expect(symbol?.parentIndex?.guid).toEqual(internal?.guid)
+  expect(reopen(await exportFigFile(graph)).labels).toEqual(['Go'])
 })
 
 test('a save leaves out a deleted main component no instance uses any more', async () => {
@@ -124,8 +153,7 @@ test.each(['all', 'first-page'] as const)(
   'a file opened with %s pages patches in a deleted main component as Figma keeps one',
   async (populate) => {
     await initCodec()
-    const bytes = await exportFigFile(buttonDocument().graph)
-    const graph = await parseFigFile(bytes.slice().buffer as ArrayBuffer, { populate })
+    const graph = await reopenFig(buttonDocument().graph, { populate })
     opened = graph
     const button = [...graph.getAllNodes()].find((node) => node.name === 'Button')
     if (!button) throw new Error('Missing component')
@@ -147,8 +175,7 @@ test('a patched save leaves out a kept main component once its last instance is 
   await initCodec()
   const { graph: source, button } = buttonDocument()
   deleteWithEditor(source, [button])
-  const bytes = await exportFigFile(source)
-  const graph = await parseFigFile(bytes.slice().buffer as ArrayBuffer, { populate: 'all' })
+  const graph = await reopenFig(source, { populate: 'all' })
   opened = graph
   const use = [...graph.getAllNodes()].find((node) => node.name === 'Use')
   if (!use) throw new Error('Missing instance')
@@ -162,8 +189,7 @@ test('a patched save keeps a kept main component that a page not loaded yet uses
   const { graph: source, button } = buttonDocument()
   source.createInstance(button, source.getPages()[0].id, { name: 'Here' })
   deleteWithEditor(source, [button])
-  const bytes = await exportFigFile(source)
-  const graph = await parseFigFile(bytes.slice().buffer as ArrayBuffer, { populate: 'first-page' })
+  const graph = await reopenFig(source, { populate: 'first-page' })
   opened = graph
   const here = [...graph.getAllNodes()].find((node) => node.name === 'Here')
   if (!here) throw new Error('Missing instance')
@@ -208,3 +234,61 @@ test('a file saves after a main component is deleted before its instances’ pag
   const { graph } = await openLazilyAndDeleteTheComponent()
   expect(reopen(await exportFigFile(graph)).labels).toEqual(['Go'])
 })
+
+test.each(['new', 'opened'] as const)(
+  'a used main component flattened in a document (%s) saves, and its instances reopen',
+  async (source) => {
+    await initCodec()
+    await loadInterRegular()
+    let { graph } = buttonDocument()
+    if (source !== 'new') {
+      graph = await reopenFig(graph, { populate: 'all' })
+      opened = graph
+    }
+    const { editor } = await createEditorWithRenderer({ graph })
+    editor.select([layerNamed(graph, 'Button').id])
+    expect(editor.flattenSelected()).toBeString()
+    const { labels, buttonParent } = reopen(await exportFigFile(graph))
+    expect(labels).toEqual(['Go'])
+    expect(buttonParent?.internalOnly).toBe(true)
+  }
+)
+
+const linkTo = (id: string, targetId: string): Interaction => ({
+  id,
+  trigger: { type: 'ON_CLICK' },
+  actions: [{ type: 'LINK', navigation: 'NAVIGATE', targetId, transition: null }]
+})
+
+test.each(['new', 'opened'] as const)(
+  'a flattened main component saves its interactions and the ones its instances claim (%s)',
+  async (source) => {
+    await initCodec()
+    await loadInterRegular()
+    let { graph } = buttonDocument()
+    const named = (name: string) => layerNamed(graph, name)
+    const button = named('Button').id
+    const [label] = graph.getChildren(button)
+    const [copy] = graph.getChildren(named('Use').id)
+    const screens = named('Screens').id
+    const [near, far] = ['Near', 'Far'].map((name) => graph.createNode('FRAME', screens, { name }))
+    graph.updateNode(label.id, { interactions: [linkTo('90:1', near.id), linkTo('90:2', button)] })
+    graph.syncInstances(button)
+    graph.updateNode(copy.id, { interactions: [linkTo('90:1', far.id), linkTo('90:2', button)] })
+    recordInstanceOverride(graph, copy.id, ['interactions'])
+    if (source === 'opened') {
+      graph = await reopenFig(graph, { populate: 'all' })
+      opened = graph
+    }
+    const { editor } = await createEditorWithRenderer({ graph })
+    editor.select([named('Button').id])
+    expect(editor.flattenSelected()).toBeString()
+    graph = await reopenFig(graph, { populate: 'all' })
+    const targets = (parent: string) =>
+      interactionTargetIds(graph.getChildren(named(parent).id)[0].interactions).map(
+        (id) => graph.getNode(id)?.name
+      )
+    expect(targets('Button')).toEqual(['Near', 'Button'])
+    expect(targets('Use')).toEqual(['Far', 'Button'])
+  }
+)

@@ -14,6 +14,7 @@ import {
   withCodeSlot,
   type CodeComponent
 } from '@open-pencil/scene-graph/code-components'
+import { deleteKeepingUsedMainComponents } from '@open-pencil/scene-graph/instances'
 
 import {
   assertEditable,
@@ -113,15 +114,6 @@ export function setCodeInstanceSource(editor: Editor, id: string, source: string
   }))
 }
 
-/** Renders a code instance again with `props` in place of those it has. */
-export function setCodeInstanceProps(
-  editor: Editor,
-  id: string,
-  props: CodeComponent['props']
-): Promise<void> {
-  return changeCodeInstanceProps(editor, id, () => props)
-}
-
 /**
  * Sets one prop of a code instance and renders it again; `undefined` takes the prop off, which
  * leaves the component its default. Calls that share a `coalesceKey`, as a field's while someone
@@ -157,9 +149,11 @@ export function resetCodeInstanceProps(editor: Editor, id: string): Promise<void
 /** Deletes the layers that are content of `slot` of a code instance, as one undo step. */
 export function clearCodeSlot(editor: Editor, instanceId: string, slot: string): void {
   editor.recordEdit({ label: 'Delete slot content', selection: 'clear' }, () => {
-    for (const box of codeSlotBoxes(editor.graph, instanceId)) {
-      if (box.slot === slot) editor.graph.deleteNode(box.id)
-    }
+    const content = codeSlotBoxes(editor.graph, instanceId).filter((box) => box.slot === slot)
+    deleteKeepingUsedMainComponents(
+      editor.graph,
+      content.map((box) => box.id)
+    )
   })
 }
 

@@ -1,9 +1,8 @@
 //! What a layer's new size changes on it besides its box (`scaledGeometryChanges`, and what a
 //! text drops in `textCacheInvalidationChanges`).
 
-use kurbo::Affine;
+use kurbo::{Affine, Size};
 
-use super::Size;
 use crate::convert::{Kind, Layer, Placement};
 
 /// How much a side grows; a flat side, as a straight line's, has nothing to scale along it.
@@ -27,7 +26,7 @@ impl Layer {
     /// Takes the box a resize gives the layer.
     pub(super) fn take_box(&mut self, placement: Placement) {
         let start = std::mem::replace(&mut self.placement, placement);
-        let (before, after) = (Size::from(&start), Size::from(&placement));
+        let (before, after) = (start.size(), placement.size());
         let scale = stretch(before, after);
         let on_path = self.follows_path();
         let outlined =
@@ -57,7 +56,7 @@ impl Layer {
 
     /// Whether the layer's saved glyphs run along a path rather than in lines.
     fn follows_path(&self) -> bool {
-        let glyphs = &self.text.derived_text_glyphs;
+        let glyphs = self.text.derived_text_glyphs.as_deref().unwrap_or_default();
         let turned = |rotation: Option<f64>| rotation.is_some_and(|rotation| rotation != 0.0);
         !glyphs.is_empty()
             && (self.vector.text_path_data.is_some()
@@ -88,7 +87,7 @@ impl Layer {
         if let Some(path) = &mut self.vector.text_path_box {
             path.scale(x, y);
         }
-        for glyph in &mut self.text.derived_text_glyphs {
+        for glyph in self.text.derived_text_glyphs.iter_mut().flatten() {
             glyph.x *= x;
             glyph.y *= y;
             glyph.scale_x = Some(glyph.scale_x.unwrap_or(1.0) * x);

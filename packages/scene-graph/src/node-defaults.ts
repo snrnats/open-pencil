@@ -19,12 +19,12 @@ Object.freeze(EMPTY_LIST)
 Object.freeze(EMPTY_RECORD)
 
 /** A caller's list, or the shared empty one when it gives none or an empty one. */
-function sharedList<T>(given: T[] | undefined): T[] {
+export function sharedList<T>(given: T[] | undefined): T[] {
   return given && given.length > 0 ? given : EMPTY_LIST
 }
 
 /** A caller's record, or the shared empty one when it gives none or an empty one. */
-function sharedRecord<V>(given: Record<string, V> | undefined): Record<string, V> {
+export function sharedRecord<V>(given: Record<string, V> | undefined): Record<string, V> {
   return given && Object.keys(given).length > 0 ? given : EMPTY_RECORD
 }
 
@@ -345,7 +345,8 @@ type DefaultFields = ReturnType<typeof defaultFields>
 
 const defaultFieldsByType = new Map<NodeType, DefaultFields>()
 
-function sharedDefaultFields(type: NodeType): DefaultFields {
+/** Every field but the id at its default for `type`, which nothing may change. */
+export function sharedDefaultFields(type: NodeType): DefaultFields {
   let fields = defaultFieldsByType.get(type)
   if (!fields) {
     // V8 spreads a copy of the literal about seven times faster than the literal itself.

@@ -8,6 +8,7 @@ use open_pencil_fig::model::NodeChange;
 use serde::{Deserialize, Serialize};
 
 use super::outline::saved_bounds;
+use super::vector::text_path;
 use super::{Layer, plugin_data};
 
 /// Kept between the lettering and a side that grows to it.
@@ -37,6 +38,17 @@ impl TextPathBox {
     }
 }
 
+/// The box OpenPencil saved for a text's path, where a resize left it, in the box the record has.
+fn saved_box(record: &NodeChange) -> Option<TextPathBox> {
+    plugin_data::json(record, "textPathBox").filter(TextPathBox::is_valid)
+}
+
+/// The box OpenPencil saved for the path of a text on one; none where the record's path cannot be
+/// read, since its layer is then a text like any other.
+pub(crate) fn saved_path_box(record: &NodeChange, blobs: &Blobs<'_>) -> Option<TextPathBox> {
+    saved_box(record).filter(|_| text_path(record, blobs).is_some())
+}
+
 /// How far a side at `past` the box's reaches out of it, with the margin where it does.
 fn overflow(past: f64) -> f64 {
     if past > 0.0 { past + MARGIN } else { 0.0 }
@@ -50,7 +62,7 @@ impl Layer {
         let outlines = outlines.chain(&self.vector.stroke_geometry);
         let own = Rect::new(0.0, 0.0, size.width, size.height);
         let mut painted = saved_bounds(outlines, blobs).unwrap_or(own);
-        for glyph in &self.text.derived_text_glyphs {
+        for glyph in self.text.derived_text_glyphs.iter().flatten() {
             // A glyph is known by its baseline, so its font size stands for how far it reaches.
             let em = glyph.font_size.unwrap_or(0.0);
             painted = painted.union(Rect::new(
@@ -70,7 +82,7 @@ impl Layer {
 
     fn move_lettering(&mut self, by: Vec2) {
         self.vector.place_outlines(Affine::translate(by));
-        for glyph in &mut self.text.derived_text_glyphs {
+        for glyph in self.text.derived_text_glyphs.iter_mut().flatten() {
             glyph.x += by.x;
             glyph.y += by.y;
         }
@@ -83,9 +95,7 @@ impl Layer {
         }
         let overflow = self.lettering_overflow(blobs);
         let origin = Vec2::new(overflow.x0, overflow.y0);
-        // OpenPencil saves the path's box where a resize left it, in the box the record has.
-        let saved = plugin_data::json(record, "textPathBox").filter(TextPathBox::is_valid);
-        let mut path = saved.unwrap_or(TextPathBox {
+        let mut path = saved_box(record).unwrap_or(TextPathBox {
             x: 0.0,
             y: 0.0,
             width: self.placement.width,
@@ -93,15 +103,9 @@ impl Layer {
         });
         path.x += origin.x;
         path.y += origin.y;
-        self.vector.text_path_box = Some(path);
-        self.placement.x -= origin.x;
-        self.placement.y -= origin.y;
-        for past in [overflow.x0, overflow.x1] {
-            self.placement.width += past;
-        }
-        for past in [overflow.y0, overflow.y1] {
-            self.placement.height += past;
-        }
+        self.vector.text_path_box = Some(Box::new(path));
+        let own = Rect::new(0.0, 0.0, self.placement.width, self.placement.height);
+        self.placement = self.placement.covering(own + overflow, false);
         if origin != Vec2::ZERO {
             self.move_lettering(origin);
         }

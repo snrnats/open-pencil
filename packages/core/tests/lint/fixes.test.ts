@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 
-import { createEditor } from '@open-pencil/core'
 import {
   applyLintFixes,
   createLinter,
@@ -10,12 +9,10 @@ import {
 } from '@open-pencil/core/lint'
 import { SceneGraph, type SceneNode } from '@open-pencil/scene-graph'
 import { getNodeOrThrow } from '@open-pencil/test-support/assert'
+import { openTestEditor } from '@open-pencil/test-support/editor'
+import { paint } from '@open-pencil/test-support/paints'
 const BLUE = { r: 0.23, g: 0.51, b: 0.96, a: 1 }
 const RED = { r: 0.9, g: 0.1, b: 0.1, a: 1 }
-
-function solid(color: typeof BLUE): SceneNode['fills'] {
-  return [{ type: 'SOLID', visible: true, opacity: 1, color }]
-}
 
 function lint(graph: SceneGraph, rule: string): LintMessage[] {
   return createLinter({ rules: [rule], config: { rules: { [rule]: 'warning' } } }).lintGraph(graph)
@@ -45,7 +42,7 @@ describe('safe fixes', () => {
   test('bind a matching color variable and resolve the finding', () => {
     const graph = new SceneGraph()
     addBlueVariable(graph)
-    const card = graph.createNode('RECTANGLE', graph.getPages()[0].id, { fills: solid(BLUE) })
+    const card = graph.createNode('RECTANGLE', graph.getPages()[0].id, { fills: [paint(BLUE)] })
 
     const messages = lint(graph, 'no-hardcoded-colors')
     expect(messages[0]?.fix).toEqual({
@@ -63,10 +60,10 @@ describe('safe fixes', () => {
   test('skip a binding whose paint changed since the lint run', () => {
     const graph = new SceneGraph()
     addBlueVariable(graph)
-    const card = graph.createNode('RECTANGLE', graph.getPages()[0].id, { fills: solid(BLUE) })
+    const card = graph.createNode('RECTANGLE', graph.getPages()[0].id, { fills: [paint(BLUE)] })
     const messages = lint(graph, 'no-hardcoded-colors')
 
-    graph.updateNode(card.id, { fills: solid(RED) })
+    graph.updateNode(card.id, { fills: [paint(RED)] })
 
     expect(applyLintFixes(graphFixTarget(graph), safeFixes(messages))).toBe(0)
     expect(getNodeOrThrow(graph, card.id).boundVariables['fills/0/color']).toBeUndefined()
@@ -161,14 +158,14 @@ describe('suggestions', () => {
 
 describe('editor.applyLintFixes', () => {
   test('applies fixes as one undo step', () => {
-    const editor = createEditor()
+    const editor = openTestEditor()
     addBlueVariable(editor.graph)
     const pageId = editor.graph.getPages()[0].id
     const card = editor.graph.createNode('RECTANGLE', pageId, {
       x: 0.5,
       width: 10,
       height: 10,
-      fills: solid(BLUE)
+      fills: [paint(BLUE)]
     })
     const messages = createLinter({
       rules: ['no-hardcoded-colors', 'pixel-perfect'],
@@ -265,11 +262,23 @@ describe('structure suggestions', () => {
     expect(getNodeOrThrow(graph, icon.id).type).toBe('GROUP')
     expect(graph.getNode(copy.id)).toBeDefined()
   })
+
+  test('deleting a hidden component keeps it aside for the instances that use it', () => {
+    const graph = new SceneGraph()
+    const page = graph.getPages()[0].id
+    const main = graph.createNode('COMPONENT', page, { name: 'Pebble', visible: false })
+    graph.createInstance(main.id, graph.addPage('Screens').id)
+    const messages = lint(graph, 'no-hidden-layers').filter(({ nodeId }) => nodeId === main.id)
+    expect(applyLintFixes(graphFixTarget(graph), suggestionRequests(messages))).toBe(1)
+    expect(graph.getChildren(page)).toEqual([])
+    expect(getNodeOrThrow(graph, main.id).deletedFrom).toEqual([page])
+    expect(applyLintFixes(graphFixTarget(graph), suggestionRequests(messages))).toBe(0)
+  })
 })
 
 describe('editor structure fixes', () => {
   test('convert and delete as one undo step that restores layers and selection', () => {
-    const editor = createEditor()
+    const editor = openTestEditor()
     const pageId = editor.graph.getPages()[0].id
     const group = editor.graph.createNode('GROUP', pageId, { width: 30, height: 30 })
     editor.graph.createNode('ELLIPSE', group.id, { width: 10, height: 10 })

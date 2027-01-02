@@ -53,7 +53,9 @@ import {
 
 import { archiveRecords, type ArchiveRecords } from './archived'
 import { keepCitedBlobs } from './blobs'
+import { propertyRenamesOfDepartedVariants } from './departed'
 import { narrowToChangedFields, type RecordWriter } from './fields'
+import { addGrids } from './grids'
 import { addKeptComponents, keptUsedOnUnloadedPages } from './kept'
 import { recordOwner } from './owner'
 import { addAnimatedSlides, addTransitionSlides } from './slides'
@@ -246,6 +248,7 @@ function planRecords(
   }
   for (const id of changes.touched) add(id)
   for (const id of archived.newLayers) if (graph.nodes.has(id)) add(id)
+  addGrids(graph, changes, add)
   addSetVariants(graph, changes, add)
   addModeChangeUsers(graph, add)
   addComponentInstances(graph, records, add)
@@ -503,7 +506,9 @@ async function buildPatch(
   const content = keepCitedBlobs(narrowed, blobs.blobs.slice(info.blobCount), info.blobCount)
   if (!content) return null
   const { removed, replaceVariables } = plan
-  return { graph, images, imageNames, patch: { ...content, removed, replaceVariables } }
+  const propertyRenames = propertyRenamesOfDepartedVariants(graph, archived.byNode)
+  const patch = { ...content, propertyRenames, removed, replaceVariables }
+  return { graph, images, imageNames, patch }
 }
 
 const archiveImagesChecked = new WeakMap<FigArchiveAccess, Promise<boolean>>()

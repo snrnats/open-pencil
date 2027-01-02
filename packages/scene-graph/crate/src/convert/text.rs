@@ -74,7 +74,9 @@ pub struct Text {
     pub text_truncation: Truncation,
     pub text_direction: Direction,
     pub derived_text_height: Option<f64>,
-    pub derived_text_glyphs: Vec<Glyph>,
+    /// The glyphs Figma saved, none for text it saved without, or `None` once the text has changed
+    /// from what they spell.
+    pub derived_text_glyphs: Option<Vec<Glyph>>,
 }
 
 /// A text's line height. Figma saves each line at the larger of its line height and its tallest
@@ -233,10 +235,12 @@ impl Text {
             },
             text_direction: plugin_data::direction(record, "textDirection"),
             derived_text_height: saved_lines_height(record),
-            derived_text_glyphs: record
-                .derived_text_data()
-                .and_then(|derived| glyphs::glyphs(derived, blobs, characters))
-                .unwrap_or_default(),
+            derived_text_glyphs: Some(
+                record
+                    .derived_text_data()
+                    .and_then(|derived| glyphs::glyphs(derived, blobs, characters))
+                    .unwrap_or_default(),
+            ),
         }
     }
 }

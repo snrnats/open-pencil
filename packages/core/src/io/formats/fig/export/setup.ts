@@ -1,5 +1,3 @@
-import { partition } from 'es-toolkit'
-
 import { figArchiveMetaJSON, type FigUnreadVariable } from '@open-pencil/fig'
 import {
   applyVariableModes,
@@ -11,8 +9,10 @@ import {
   importCanvasGuides,
   parseGuidOrNull,
   type FigNodeChangeExportRuntime,
+  type GridTrackIds,
   makeCanvasNodeChange,
   makeDocumentNodeChange,
+  savedGridTrackIds,
   savedPropertyCopyIds
 } from '@open-pencil/fig/node-change'
 import type { NodeChange } from '@open-pencil/kiwi/fig/codec'
@@ -34,6 +34,7 @@ import { hasMotion } from '@open-pencil/scene-graph/motion'
 import { orderKeyBetween, siblingOrderKeys } from '@open-pencil/scene-graph/order-keys'
 import type { GUID } from '@open-pencil/scene-graph/primitives'
 import { ownsSlotContent } from '@open-pencil/scene-graph/slots'
+import { appendAll } from '@open-pencil/std/arrays'
 
 import { CANVAS_BG_COLOR } from '#core/constants'
 import { getPageColor } from '#core/figma-api/page-backgrounds'
@@ -42,8 +43,13 @@ import { documentThumbnailSubject, figThumbnailPageId } from '#core/io/formats/f
 import { settleFontDigestMap } from '#core/kiwi/fig/node-change/font/digests'
 
 import { claimMissingComponentGuids } from './missing-components'
+import {
+  assignComponentPropertyGuids,
+  collectComponentPropertyIds,
+  partitionWholePropertyIds
+} from './property-ids'
 import { renderFigThumbnail, type FigThumbnailOptions } from './thumbnail'
-import { assignVariableGuid, assignVariableGuids, variableResourceIds } from './variables'
+import { assignVariableGuids, variableResourceIds } from './variables'
 
 export type KiwiNodeChange = NodeChange & Record<string, unknown>
 
@@ -103,7 +109,7 @@ function assignOwnLayerGuids(
 
 /**
  * The first local ID the counter can mint in sessions 0 and 1: past every reserved ID and every
- * ID that layers, their interactions, collections, modes, variables (deleted ones too), component
+ * ID that layers, their interactions, grid tracks, collections, modes, variables (deleted ones too), component
  * properties, and variants' copies of their sets' properties are saved under, or that a link to a
  * layer the document lacks still names. Only IDs within 31 bits count: the counter mints layers'
  * GUIDs too, which Figma drops past 31 bits, so a component property's GUID beyond them is
@@ -116,6 +122,7 @@ export function firstUnclaimedLocalId(graph: SceneGraph, reservedIds: Iterable<s
   }
   for (const node of graph.nodes.values()) {
     ids.push(node.source.id || node.id)
+    if (node.source.fig.layout?.stackMode === 'GRID') appendAll(ids, savedGridTrackIds(node))
     for (const interaction of node.interactions) ids.push(interaction.id)
     addMissing(interactionTargetIds(node.interactions))
     forEachInstanceOverride(node.instanceOverrides, (_, field, value) => {
@@ -147,61 +154,6 @@ export function layerSourceGuids(graph: SceneGraph): Set<string> {
     if (node.source.id) guids.add(node.source.id)
   }
   return guids
-}
-
-export function collectComponentPropertyIds(graph: SceneGraph): string[] {
-  const ids = new Set<string>()
-  for (const node of graph.getAllNodes()) {
-    for (const definition of node.componentPropertyDefinitions) ids.add(definition.id)
-    for (const reference of node.componentPropertyReferences) ids.add(reference.propertyId)
-    for (const propertyId of Object.keys(node.componentPropertyAssignments)) ids.add(propertyId)
-    for (const spec of node.variantPropSpecs) ids.add(spec.propDefId)
-  }
-  return [...ids]
-}
-
-/**
- * A property keeps the GUID it was read with, however large: Figma gives properties GUIDs past
- * 31 bits and reads them from a file or a paste, unlike a layer's. Records a save copies
- * unchanged, such as a set's saved definitions, name the property by that GUID. One that spells
- * no GUID, or that a layer or an earlier record already has, gets a new one. Both writers fill
- * the property GUIDs before they write a layer, those past 31 bits before they mint any GUID
- * (`partitionWholePropertyIds`), so nothing new takes a GUID a property keeps.
- */
-export function assignComponentPropertyGuids(
-  propertyIds: readonly string[],
-  localIdCounter: { value: number },
-  propertyIdToGuid: Map<string, GUID>,
-  assignedGuidValues: Set<string>,
-  nodeSourceGuidValues: Set<string>
-): void {
-  for (const propertyId of propertyIds) {
-    const kept = parseGuidOrNull(propertyId, { wholeParts: true })
-    if (kept && !assignedGuidValues.has(propertyId) && !nodeSourceGuidValues.has(propertyId)) {
-      assignedGuidValues.add(propertyId)
-      propertyIdToGuid.set(propertyId, kept)
-      continue
-    }
-    const guid = assignVariableGuid(
-      propertyId,
-      localIdCounter,
-      assignedGuidValues,
-      nodeSourceGuidValues
-    )
-    propertyIdToGuid.set(propertyId, guid)
-  }
-}
-
-/**
- * The property IDs that spell GUIDs past 31 bits, then the rest. A write assigns the first before
- * it mints any GUID: they lie beyond where the counter starts (`firstUnclaimedLocalId`), and no
- * canvas or variable keeps such a GUID. The rest follow variables, which keep a GUID both spell.
- */
-export function partitionWholePropertyIds(propertyIds: readonly string[]) {
-  return partition(
-    propertyIds,
-    (id) => parseGuidOrNull(id) === null && parseGuidOrNull(id, { wholeParts: true }) !== null
-  )
 }
 
 /**
@@ -352,6 +304,8 @@ export interface FigExportSetup {
   propertyIdToGuid: Map<string, GUID>
   /** The GUID each variant's copy of a set property is written with, by variant and property. */
   propertyCopyGuids: Map<string, GUID>
+  /** The IDs grids' tracks are written with, shared by every record that names them. */
+  gridTrackIds: GridTrackIds
   fontDigestMap: Map<string, Uint8Array>
   componentPropertyDefinitionsById: ReturnType<typeof buildComponentPropIndex>
   pluginDataOverrides: ReadonlyMap<string, PluginDataEntry[]>
@@ -434,12 +388,14 @@ export async function prepareFigExport(
     options.recordOwners
   )
   const [wholePropertyIds, laterPropertyIds] = partitionWholePropertyIds(propertyIds)
+  const propertyGuidRules = { keepsTakenGuids: options.archiveRecordIds !== undefined }
   assignComponentPropertyGuids(
     wholePropertyIds,
     localIdCounter,
     propertyIdToGuid,
     assignedGuidValues,
-    nodeSourceGuidValues
+    nodeSourceGuidValues,
+    propertyGuidRules
   )
 
   const { canvasEntries, internalCanvasGuid } = buildCanvasEntries(
@@ -481,7 +437,8 @@ export async function prepareFigExport(
     localIdCounter,
     propertyIdToGuid,
     assignedGuidValues,
-    nodeSourceGuidValues
+    nodeSourceGuidValues,
+    propertyGuidRules
   )
   // Pages set modes as layers do, through the collection and mode GUIDs just assigned.
   for (const { page, canvasNc } of canvasEntries) {
@@ -508,6 +465,7 @@ export async function prepareFigExport(
     modeIdToGuid,
     propertyIdToGuid,
     propertyCopyGuids: new Map<string, GUID>(),
+    gridTrackIds: new Map(),
     fontDigestMap,
     componentPropertyDefinitionsById: buildComponentPropIndex(graph),
     pluginDataOverrides,
@@ -527,6 +485,7 @@ export function figExportRecordOptions(setup: FigExportSetup) {
     modeIdToGuid: setup.modeIdToGuid,
     propertyIdToGuid: setup.propertyIdToGuid,
     propertyCopyGuids: setup.propertyCopyGuids,
+    gridTrackIds: setup.gridTrackIds,
     pluginDataOverrides: setup.pluginDataOverrides,
     recordOwners: setup.recordOwners,
     runtime: setup.runtime
