@@ -11,6 +11,7 @@ export {
   type FigSessionResume,
   createFigDocumentSession
 } from './document/session'
+export { keptPropertyCopies } from './document/component/links'
 export type { SavedVariant } from './document/component/set-variants'
 export type { FigDocumentPage } from './document/read'
 export { figArchiveMetaSchema, type FigArchiveMetaJSON } from './schema'
@@ -54,6 +55,7 @@ export {
   entryPathKey,
   type FigEntryListPatch,
   type FigEntryPatch,
+  type FigPropertyRename,
   type FigRecordFieldPatch,
   type FigRecordPatch
 } from './record-patch'
