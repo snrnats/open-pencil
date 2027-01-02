@@ -2,15 +2,14 @@
 //! collection, what its variables resolve to there, which fields instances override on it, and
 //! whether Figma's saved size for it still holds.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use open_pencil_fig::expand::OccurrenceId;
 use open_pencil_fig::index::RecordId;
 use open_pencil_fig::model::NodeChange;
-use open_pencil_fig::properties::Properties;
-use open_pencil_fig::{Blobs, Document};
+use open_pencil_fig::{Blobs, Document, Records};
 use typed_index_collections::TiVec;
 
 use super::layers::{Layer, Overridden};
@@ -22,39 +21,42 @@ use crate::variables::{Id, Literal, Memo, Variables};
 pub(super) struct Context<'a> {
     pub(super) document: &'a Document,
     pub(super) variables: &'a Variables,
-    /// Records prepared whole, which the fig crate keeps once each.
-    properties: &'a Properties<'a>,
+    records: &'a Records<'a>,
     /// The collections bound under each record, and the modes each is laid out in, found as a
     /// saved size is asked about.
     under: RefCell<HashMap<RecordId, Rc<HashSet<Id>>>>,
     laid_out: RefCell<HashMap<RecordId, Rc<HashMap<Id, Id>>>>,
-    /// The document's blobs, read when a layer first asks for one; none where they cannot be.
-    blobs: OnceCell<Option<Blobs<'a>>>,
+    pub(super) blobs: &'a Blobs<'a>,
     pub(super) layers: TiVec<OccurrenceId, Layer>,
+    /// The modes set on the records around the expanded one, nearest first: a component expanded
+    /// on its own is still in the modes of the frames that hold it.
+    around: Vec<(Id, Id)>,
 }
 
 impl<'a> Context<'a> {
     pub(super) fn new(
-        document: &'a Document,
+        records: &'a Records<'a>,
         variables: &'a Variables,
-        properties: &'a Properties<'a>,
+        blobs: &'a Blobs<'a>,
         layers: TiVec<OccurrenceId, Layer>,
     ) -> Self {
+        let index = &records.document().index;
+        let root = layers.first().map(|root| root.source);
+        let holders = core::iter::successors(root, |&record| index.parent(record)).skip(1);
+        let around = holders
+            .filter_map(|holder| modes_set(&*records.prepared(holder).ok()??))
+            .flatten()
+            .collect();
         Self {
-            document,
+            around,
+            document: records.document(),
             variables,
-            properties,
+            records,
             under: RefCell::default(),
             laid_out: RefCell::default(),
-            blobs: OnceCell::new(),
+            blobs,
             layers,
         }
-    }
-
-    pub(super) fn blobs(&self) -> Option<&Blobs<'a>> {
-        self.blobs
-            .get_or_init(|| self.document.blobs().ok())
-            .as_ref()
     }
 
     pub(super) fn layer(&self, occurrence: OccurrenceId) -> &Layer {
@@ -69,17 +71,20 @@ impl<'a> Context<'a> {
         core::iter::successors(Some(occurrence), |&at| self.layer(at).parent.some())
     }
 
+    /// The modes set on a layer and on each layer above it, nearest first.
+    fn modes_from(&self, occurrence: OccurrenceId) -> impl Iterator<Item = &(Id, Id)> {
+        let layers = self.ancestry(occurrence);
+        layers
+            .flat_map(|at| &self.layer(at).modes)
+            .chain(&self.around)
+    }
+
     /// The mode a layer is in for a collection: the nearest mode set on it or above it, else
     /// the collection's default (`getNodeVariableModeId`).
     pub(super) fn mode(&self, occurrence: OccurrenceId, collection: &str) -> String {
-        self.ancestry(occurrence)
-            .find_map(|at| {
-                self.layer(at)
-                    .modes
-                    .iter()
-                    .find(|(set, mode)| set == collection && self.variables.holds_mode(set, mode))
-                    .map(|(_, mode)| mode.clone())
-            })
+        self.modes_from(occurrence)
+            .find(|(set, mode)| set == collection && self.variables.holds_mode(set, mode))
+            .map(|(_, mode)| mode.clone())
             .unwrap_or_else(|| self.variables.default_mode(collection).to_owned())
     }
 
@@ -110,11 +115,7 @@ impl<'a> Context<'a> {
 
     /// A record whole, its library references resolved as the reader resolves them.
     pub(super) fn record(&self, id: RecordId) -> Rc<NodeChange> {
-        self.properties
-            .prepared(id)
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        self.records.prepared(id).ok().flatten().unwrap_or_default()
     }
 
     /// The modes a record is in where the document lays it out: those set above it, then its
@@ -190,12 +191,10 @@ impl<'a> Context<'a> {
             return false;
         }
         let mut placed: HashMap<Id, Id> = HashMap::new();
-        for at in self.ancestry(occurrence) {
-            for (collection, mode) in &self.layer(at).modes {
-                placed
-                    .entry(collection.clone())
-                    .or_insert_with(|| mode.clone());
-            }
+        for (collection, mode) in self.modes_from(occurrence) {
+            placed
+                .entry(collection.clone())
+                .or_insert_with(|| mode.clone());
         }
         let laid_out = self.laid_out_modes(layer.source);
         let bound = self.collections_under(layer.source);

@@ -5,6 +5,7 @@ import { figArchiveOf } from '#fig-tests/helpers/fig-fixtures'
 import type { NodeChange } from '@open-pencil/kiwi/fig/codec'
 import { guid } from '@open-pencil/test-support/fig/guid'
 
+import { openedDifferences, openPacked, readerOpened } from './opened'
 import { readerTrees, readTreesWithCrate, treeDifferences, type Tree } from './trees'
 
 export const PAGE = guid(1)
@@ -25,12 +26,14 @@ export const instanceOf = (
   saved: Record<string, unknown> = {}
 ): Partial<NodeChange> => ({ symbolData: { symbolID: guid(component), ...saved } })
 
-/** Compares the two readers' trees of a file, and gives the layers both read. */
+/** Compares the two readers' trees of a file and their whole layers, and gives the trees'. */
 export async function expectSameTrees(file: Uint8Array): Promise<Tree> {
   const reader = readerTrees(file)
   const { compared, differences } = treeDifferences(reader, await readTreesWithCrate(file))
   expect(differences.slice(0, 20)).toEqual([])
   expect(compared).toBeGreaterThan(0)
+  const opened = openedDifferences(readerOpened(file), await openPacked(file))
+  expect(opened.differences.slice(0, 20)).toEqual([])
   return reader.all
 }
 

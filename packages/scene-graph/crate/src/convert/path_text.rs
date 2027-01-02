@@ -62,7 +62,7 @@ impl Layer {
         let outlines = outlines.chain(&self.vector.stroke_geometry);
         let own = Rect::new(0.0, 0.0, size.width, size.height);
         let mut painted = saved_bounds(outlines, blobs).unwrap_or(own);
-        for glyph in &self.text.derived_text_glyphs {
+        for glyph in self.text.derived_text_glyphs.iter().flatten() {
             // A glyph is known by its baseline, so its font size stands for how far it reaches.
             let em = glyph.font_size.unwrap_or(0.0);
             painted = painted.union(Rect::new(
@@ -82,7 +82,7 @@ impl Layer {
 
     fn move_lettering(&mut self, by: Vec2) {
         self.vector.place_outlines(Affine::translate(by));
-        for glyph in &mut self.text.derived_text_glyphs {
+        for glyph in self.text.derived_text_glyphs.iter_mut().flatten() {
             glyph.x += by.x;
             glyph.y += by.y;
         }
@@ -103,7 +103,7 @@ impl Layer {
         });
         path.x += origin.x;
         path.y += origin.y;
-        self.vector.text_path_box = Some(path);
+        self.vector.text_path_box = Some(Box::new(path));
         let own = Rect::new(0.0, 0.0, self.placement.width, self.placement.height);
         self.placement = self.placement.covering(own + overflow, false);
         if origin != Vec2::ZERO {

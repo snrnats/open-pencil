@@ -23,7 +23,8 @@ const resultSchema = v.array(
       'bindings',
       'layers',
       'shown',
-      'trees'
+      'trees',
+      'opened'
     ]),
     id: v.string(),
     at: v.string(),

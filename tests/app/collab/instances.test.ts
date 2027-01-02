@@ -5,6 +5,7 @@ import { initCodec } from '@open-pencil/kiwi/fig/codec'
 import { SceneGraph } from '@open-pencil/scene-graph'
 import { recordOwnContent } from '@open-pencil/scene-graph/instances'
 import { interactionTargetIds, type Interaction } from '@open-pencil/scene-graph/interactions'
+import { createDeferred } from '@open-pencil/std/async'
 import { expectDefined, getNodeOrThrow } from '@open-pencil/test-support/assert'
 
 import {
@@ -150,6 +151,43 @@ describe('collab component instances', () => {
           ['Default', second.id],
           ['Default', second.id]
         ])
+      },
+      { bindGraphEvents: true }
+    )
+  })
+
+  test('a variant a peer deletes keeps its own text and its instance the default for everyone', async () => {
+    await withSyncedStores(
+      async (stores) => {
+        const { graph } = stores.hostStore
+        const { label, instance } = createOwnContentMain(graph, 'Own')
+        const variant = expectDefined(label.parentId, 'variant')
+        stores.hostSync.syncAllNodesToYjs()
+        await settleAll()
+        const expectShown = (opacity: number) => {
+          for (const shown of [graph, stores.peerStore.graph]) {
+            const copy = expectDefined(shown.getChildren(instance.id)[0], 'copy')
+            expect([copy.text, copy.opacity]).toEqual(['Default', opacity])
+            expect(getNodeOrThrow(shown, label.id).text).toBe('Own')
+          }
+        }
+
+        stores.peerStore.select([variant])
+        stores.peerStore.deleteSelected()
+        await settleAll()
+        for (const shown of [graph, stores.peerStore.graph]) {
+          const { deletedFrom, componentPropertyDefinitions } = getNodeOrThrow(shown, variant)
+          expect(deletedFrom).not.toEqual([])
+          expect(componentPropertyDefinitions.map(({ id }) => id)).toEqual(['label'])
+        }
+        stores.hostStore.updateNodeWithUndo(label.id, { opacity: 0.5 })
+        await settleAll()
+        expectShown(0.5)
+
+        stores.peerStore.undoAction()
+        await settleAll()
+        expect(getNodeOrThrow(graph, variant).deletedFrom).toEqual([])
+        expectShown(0.5)
       },
       { bindGraphEvents: true }
     )
@@ -443,5 +481,67 @@ describe('a layer inside an instance on a page a joining peer has not loaded', (
       expect(late.loaded).toEqual(['Screens'])
       expect(pageLayers(await saved(late), 'Screens')).toEqual([])
     })
+  })
+})
+
+/** A Tabs component inside a Panel component, and an instance of Panel on the screens. */
+async function enclosedComponentFile(): Promise<Uint8Array> {
+  await initCodec()
+  const graph = new SceneGraph()
+  const [cover] = graph.getPages()
+  graph.updateNode(cover.id, { name: 'Cover' })
+  const components = graph.addPage('Components')
+  const panel = graph.createNode('COMPONENT', components.id, { name: 'Panel' })
+  const tabs = graph.createNode('COMPONENT', panel.id, { name: 'Tabs' })
+  graph.createNode('RECTANGLE', tabs.id, { name: 'Face', width: 20 })
+  graph.createNode('RECTANGLE', tabs.id, { name: 'Edge', width: 20 })
+  const screens = graph.addPage('Screens')
+  graph.createInstance(panel.id, screens.id, { name: 'Primary' })
+  return exportFigFile(graph)
+}
+
+describe('an instance a tab loads before the room’s edit of a component inside its own arrives', () => {
+  /** One tab edits the face in Tabs; another loads the screens, then hears the room. */
+  async function editedBeforeRoom(
+    edit: (graph: SceneGraph, face: string) => void,
+    check: (late: FileTab) => Promise<void>
+  ) {
+    await withFileTabs(await enclosedComponentFile(), async (open, settle) => {
+      const first = await open()
+      await first.store.loadPageNodes(pageOf(first, 'Components'))
+      await settle()
+      edit(first.store.graph, layerNamed(first, 'Face').id)
+      await settle()
+
+      const room = createDeferred<undefined>()
+      const late = await open({ receiveAfter: room.promise })
+      await late.store.loadPageNodes(pageOf(late, 'Screens'))
+      await settle()
+      expect(copiedFace(late).width).toBe(20)
+      room.resolve(undefined)
+      await settle()
+      await check(late)
+    })
+  }
+
+  test('shows the edit', async () => {
+    await editedBeforeRoom(
+      (graph, face) => graph.updateNode(face, { width: 77 }),
+      async (late) => {
+        const widths = named(late.store.graph, 'Face').map((layer) => layer.width)
+        expect(widths.length).toBeGreaterThan(1)
+        expect(new Set(widths)).toEqual(new Set([77]))
+      }
+    )
+  })
+
+  test('drops a deleted layer, and the document saves', async () => {
+    await editedBeforeRoom(
+      (graph, face) => graph.deleteNode(face),
+      async (late) => {
+        expect(named(late.store.graph, 'Face')).toEqual([])
+        expect(named(await saved(late), 'Face')).toEqual([])
+      }
+    )
   })
 })

@@ -6,8 +6,7 @@
 mod placement;
 
 use core::ops::Range;
-use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use typed_index_collections::{TiSlice, TiVec};
 
@@ -16,7 +15,8 @@ use crate::constraints::{Axis, constrained, keep_locked_ratio};
 use crate::expand::{FieldFilter, Layer, OccurrenceId, Source, Step};
 use crate::index::RecordId;
 use crate::model::{Matrix, NodeField, NodeType, VariableDataMapEntry, VariableField};
-use placement::{Placed, Placement};
+pub(super) use placement::Placed;
+use placement::Placement;
 
 /// A layer's size and position, from its `size` and `transform`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -24,6 +24,8 @@ pub struct Geometry {
     pub size: Option<[f64; 2]>,
     /// `m00, m01, m02, m10, m11, m12`.
     pub transform: Option<[f64; 6]>,
+    /// The size Figma saved for the layer as its instance draws it.
+    pub derived_size: Option<[f64; 2]>,
     pub outline_scale: OutlineScale,
 }
 
@@ -123,8 +125,6 @@ struct GeometryReplay<'r> {
     /// The size each occurrence had before its latest record layer: its component's size.
     before: TiVec<OccurrenceId, Option<[f64; 2]>>,
     replacement_sizes: TiVec<OccurrenceId, SwappedSize>,
-    /// Each entry's placement, read once: a component's records place every instance of it.
-    read: HashMap<Source, Placed>,
     waiting: Waiting,
 }
 
@@ -137,7 +137,6 @@ impl<'r> GeometryReplay<'r> {
             placement: vec![Placement::default(); count].into(),
             before: vec![None; count].into(),
             replacement_sizes: vec![None; count].into(),
-            read: HashMap::new(),
             waiting: Waiting::new(),
         }
     }
@@ -152,7 +151,7 @@ impl<'r> GeometryReplay<'r> {
         if matches!(layer.source, Source::DefaultName(_)) {
             return Ok(());
         }
-        let Some(span) = self.properties.span(layer.source)? else {
+        let Some(entry) = self.properties.records.placed(layer.source)? else {
             return Ok(());
         };
         let at = layer.target;
@@ -160,12 +159,7 @@ impl<'r> GeometryReplay<'r> {
             Source::Record(record) => self.record_size(step, layer, record)?,
             _ => ([None; 2], 1.0),
         };
-        let entry = match self.read.entry(layer.source) {
-            Entry::Occupied(found) => found.into_mut(),
-            Entry::Vacant(slot) => slot.insert(self.properties.decode(span)?),
-        }
-        .clone();
-        let unedited = self.properties.swapped_unedited(layer)?;
+        let unedited = self.properties.records.swapped_unedited(layer)?;
         let kept = |field| keeps(layer, field) && !unedited.contains(&field);
         let shape = &mut self.geometry[at];
         if let Some(size) = entry.size.as_ref().filter(|_| kept(NodeField::Size)) {
@@ -177,6 +171,9 @@ impl<'r> GeometryReplay<'r> {
             shape.transform = Some(matrix(transform));
         }
         if matches!(layer.source, Source::Derived(_)) {
+            if let Some(size) = &entry.size {
+                shape.derived_size = Some([size.x, size.y]);
+            }
             if entry.fill_geometry.is_some() {
                 shape.outline_scale.fill = [1.0; 2];
             }
@@ -219,7 +216,7 @@ impl<'r> GeometryReplay<'r> {
     }
 
     fn record_scale(&self, record: RecordId) -> f64 {
-        f64::from(self.properties.index.records[record].scale)
+        f64::from(self.properties.index().records[record].scale)
     }
 
     /// Applies the scale that is the expansion's `step`th step.
@@ -237,7 +234,10 @@ impl<'r> GeometryReplay<'r> {
             if place.node_type == Some(NodeType::Vector) {
                 shape.outline_scale.grow([factor; 2]);
             }
-            if let Some(size) = &mut shape.size {
+            for size in [&mut shape.size, &mut shape.derived_size]
+                .into_iter()
+                .flatten()
+            {
                 *size = scaled(*size, factor);
             }
             if let Some(transform) = &mut shape.transform {
@@ -265,11 +265,10 @@ impl<'r> GeometryReplay<'r> {
         let Some(base) = self.before[owner] else {
             return Ok(());
         };
-        let span = self.properties.index.records[record].span;
-        let entry: Placed = self.properties.decode(span)?;
+        let entry = self.properties.records.placed(Source::Record(record))?;
         let scale = self.record_scale(record);
         let base = scaled(base, scale);
-        let laid_out = match entry.size {
+        let laid_out = match entry.and_then(|entry| entry.size) {
             Some(after) => {
                 let replacement = replacement_size_for(self.replacement_sizes[owner], record);
                 let after = sized(replacement, scale, [after.x, after.y]);
@@ -411,13 +410,13 @@ impl Properties<'_> {
     /// The variable bindings a swapped record holds beside those it copies from the component it
     /// replaced.
     fn own_consumption(&self, swapped: RecordId) -> crate::Result<Vec<VariableDataMapEntry>> {
-        let Some(record) = self.prepared(swapped)? else {
+        let Some(record) = self.records.prepared(swapped)? else {
             return Ok(Vec::new());
         };
         let replaced = self
-            .index
-            .find(self.index.records[swapped].component)
-            .map(|replaced| self.prepared(replaced))
+            .index()
+            .find(self.index().records[swapped].component)
+            .map(|replaced| self.records.prepared(replaced))
             .transpose()?
             .flatten();
         Ok(maps::own_consumption(&record, replaced.as_deref()))
